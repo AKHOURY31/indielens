@@ -2,9 +2,10 @@
 import argparse
 from pathlib import Path
 from threadpoolctl import threadpool_limits
-from .data import load_steam200k
+from .data import load_steam200k, load_game_metadata
 from .model import PopularityRecommender, ItemSimilarityRecommender, ImplicitALSRecommender
-from .evaluation import split_leave_one_out, recall_at_k
+from .evaluation import split_leave_one_out, recall_at_k, label_exposure_at_k
+from .recommendation import RecommendationService, validate_indie_boost
 
 
 def inspect_recommendations(models, train, validation, k=10):
@@ -66,6 +67,8 @@ def main():
     # type=Path: converts the supplied text into a Path object.
     parser.add_argument("--data", type=Path, default=Path("data/raw/steam-200k.csv"))
     parser.add_argument("--top-k", type=int, default=10)
+    parser.add_argument("--metadata", type=Path, help="Local CSV with game,label columns")
+    parser.add_argument("--indie-boost", type=float, default=0.0)
     '''
     If we add --inspect, the inspect_recommendations function will run, otherwise it won't'''
     parser.add_argument(
@@ -74,6 +77,19 @@ def main():
     )
     # Reads the supplied command-line options and stores them in args.
     args = parser.parse_args()
+    if args.top_k < 1:
+        parser.error("--top-k must be positive")
+
+    """ Catch either kind of error
+        OSError: a problem accessing a file, such as a missing metadata CSV or insufficient permissions.
+        ValueError: an unsuitable value, such as a negative indie boost or an invalid metadata label.
+        as error: stores the caught exception in a variable named error."""
+    try:
+        validate_indie_boost(args.indie_boost)
+        labels = load_game_metadata(args.metadata) if args.metadata else {}
+
+    except (OSError, ValueError) as error:
+        parser.error(str(error))    # display the error and stop
     if not args.data.exists():
         parser.error(f"Dataset missing: {args.data}. See README for download instructions.")
     interactions = load_steam200k(args.data)
@@ -110,6 +126,30 @@ def main():
         als_score = recall_at_k(als_model, validation, args.top_k)
     print(f"Implicit ALS Validation Recall@{args.top_k}: {als_score:.4f}")
 
+    # Only training history is used for exclusion; held-out games stay eligible.
+    seen = train.groupby("user_id")["game"].agg(set).to_dict()
+    baseline_service = RecommendationService(als_model, seen, labels)
+    boosted_service = RecommendationService(als_model, seen, labels, args.indie_boost)
+    known = sum(labels.get(game, "unknown") in {"indie", "AAA"} for game in als_model.games)
+    print(f"Known metadata labels: {known}/{len(als_model.games)} training games")
+    if not any(labels.get(game) == "indie" for game in als_model.games):
+        print("No confirmed indie labels in the training catalog; indie promotion cannot be assessed.")
+    with threadpool_limits(limits=1, user_api="blas"):
+        boosted_score = recall_at_k(boosted_service, validation, args.top_k)
+        '''Among the top-K recommendations generated for validation users without indie boosting, 
+        what fraction are labeled indie, AAA, or unknown?'''
+        baseline_exposure = label_exposure_at_k(baseline_service, validation, labels, args.top_k)
+        boosted_exposure = label_exposure_at_k(boosted_service, validation, labels, args.top_k)
+    print(
+        f"Indie reranked Validation Recall@{args.top_k} "
+        f"(boost={args.indie_boost:g}): {boosted_score:.4f}"
+    )
+    for name, exposure in [("Baseline", baseline_exposure), ("Reranked", boosted_exposure)]:
+        print(
+            f"{name} Validation exposure@{args.top_k}: "
+            + "; ".join(f"{label}={share:.4f}" for label, share in exposure.items())
+        )
+
     '''
     Selects a user for an example:
     1. train.user_id gets the user ID column.
@@ -123,7 +163,8 @@ def main():
     if args.inspect:
         with threadpool_limits(limits=1, user_api="blas"):
             inspect_recommendations(
-                {"Item similarity": item_model, "Implicit ALS (64 factors)": als_model},
+                {"Item similarity": item_model, "Implicit ALS (64 factors)": als_model,
+                 "Indie reranked": boosted_service},
                 train, validation, args.top_k,
             )
 

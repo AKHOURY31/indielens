@@ -5,6 +5,7 @@ from implicit.cpu.als import AlternatingLeastSquares
 from scipy.sparse import csr_matrix
 from sklearn.metrics.pairwise import cosine_similarity
 from threadpoolctl import threadpool_limits
+from .recommendation import Candidate
 
 
 class PopularityRecommender:
@@ -28,10 +29,18 @@ class PopularityRecommender:
         """
         if k < 1:
             raise ValueError("k must be positive")
+        return [candidate.game_id for candidate in self.candidates(user_id)[:k]]
+
+    # Added candidates() to popularity because ALS uses it as its fallback for unknown users.
+    def candidates(self, user_id: str) -> list[Candidate]:
+        """Expose popularity scores through the shared candidate interface."""
         seen = self.seen.get(str(user_id), set())
         # .index returns the game names because they are the index, not because they occupy the first column.
         # In other tables, the index might simply be row numbers such as 0, 1, 2.
-        return [game for game in self.popularity.index if game not in seen][:k]
+        return [
+            Candidate(game, float(score))
+            for game, score in self.popularity.items() if game not in seen
+        ]
 
 
 class ItemSimilarityRecommender:
@@ -178,6 +187,7 @@ class ImplicitALSRecommender:
             )
             # Unlike cosine similarity, ALS expects users x games: no transpose.
             self.als.fit(self.interaction_matrix, show_progress=False)
+            
         self.user_factors = self.als.user_factors
         self.item_factors = self.als.item_factors
         self.popularity_fallback = PopularityRecommender().fit(pairs)
@@ -187,10 +197,17 @@ class ImplicitALSRecommender:
         """Rank unseen games by dot product with the learned user vector."""
         if k < 1:
             raise ValueError("k must be positive")
+        return [candidate.game_id for candidate in self.candidates(user_id)[:k]]
+
+    """Originally, only ALS has to define candidates as it scored the best in our first
+    tests and I decided to maintain it as the main recommender. (Popularity recommender
+    will be used in exceptional circumstances)"""
+    def candidates(self, user_id: str) -> list[Candidate]:
+        """Expose full-catalog ALS candidates without applying ranking policy."""
         user_id = str(user_id)
         user_index = self.user_to_index.get(user_id)
         if user_index is None:
-            return self.popularity_fallback.recommend(user_id, k)
+            return self.popularity_fallback.candidates(user_id)
 
         # A NumPy array with shape (2,) like self.user_factors[user_index] is one-dimensional, 
         # so it isn’t explicitly a row or column vector. 
@@ -203,4 +220,6 @@ class ImplicitALSRecommender:
         candidates = np.flatnonzero(np.isfinite(scores))
         # Stable sorting resolves score ties alphabetically, as in item similarity.
         ranked_indices = candidates[np.argsort(-scores[candidates], kind="stable")]
-        return [self.games[index] for index in ranked_indices[:k]]
+        return [
+            Candidate(self.games[index], float(scores[index])) for index in ranked_indices
+        ]

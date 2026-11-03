@@ -2,6 +2,32 @@
 from pathlib import Path
 import numpy as np
 import pandas as pd
+from .recommendation import GameLabel
+
+
+def load_game_metadata(path: str | Path) -> dict[str, GameLabel]:
+    """Load explicit game,label metadata; absent/blank labels remain unknown.
+
+    The game key must match interaction IDs (Steam 200K currently uses titles).
+    Do not derive AAA status from popularity, price, or absence of indie tags.
+    """
+    frame = pd.read_csv(path, dtype=str, keep_default_na=False)
+    if not {"game", "label"}.issubset(frame.columns):
+        raise ValueError("metadata must contain game and label columns")
+
+    # The line below creates an empty dictionnary and describes what it should contain
+    labels: dict[str, GameLabel] = {}
+    for row in frame[["game", "label"]].itertuples(index=False):
+        game = row.game.strip()
+        label = row.label.strip() or "unknown"
+        if not game:
+            raise ValueError("metadata game must not be blank")
+        if label not in {"indie", "AAA", "unknown"}:
+            raise ValueError(f"invalid metadata label for {game}: {label}")
+        if game in labels and labels[game] != label:
+            raise ValueError(f"conflicting metadata labels for {game}")
+        labels[game] = label
+    return labels
 
 
 def load_steam200k(path: str | Path) -> pd.DataFrame:

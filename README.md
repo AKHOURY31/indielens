@@ -90,3 +90,73 @@ See `reports/experiment-003.md` for the measured comparison. The reserved test s
 is not scored. The main CLI uses the selected ALS settings (64 factors, alpha 10),
 which achieved validation Recall@10 of 0.4050. The class default remains 32 factors;
 the CLI explicitly overrides it.
+
+### Model-independent recommendation service and indie policy
+
+`indielens.recommendation` defines `Candidate(game_id, relevance_score)` and a
+`CandidateSource` protocol: an interface satisfied by any object with a
+`candidates(user_id)` method. No inheritance is required. ALS and popularity
+expose this interface; their existing `recommend(user_id, k)` methods still return
+game IDs with the same ordering and fallback behavior. Item similarity retains
+its existing implementation and evaluation unchanged.
+
+`RecommendationService` accepts a candidate source, user histories, metadata,
+and a nonnegative finite `indie_boost`. It excludes previously seen games and
+calls the separate `rerank_indie` policy before selecting the top K. The policy
+sorts by `relevance_score + indie_boost` for confirmed indie games, leaving AAA
+and unknown scores unchanged. Candidate relevance scores remain the original
+model scores. Equal adjusted scores preserve source order; zero boost preserves
+the baseline order exactly. Unknown users keep the source's cold-start order
+without boosting.
+
+For offline evaluation, pass **training history only** to the service. ALS returns
+all unseen training-catalog games, including negative-score games, before policy
+reranking. A future PyTorch two-tower model only needs to implement the same
+candidate interface. Its score scale may differ, so select its boost using
+validation rather than copying an ALS boost. Retrieving a limited candidate pool
+also changes the evaluation protocol and must be reported explicitly.
+
+There are no FastAPI endpoints yet. When added, endpoints should call the injected
+service's `recommend` or `recommend_candidates` method. Model loading, training,
+and candidate generation belong outside endpoint handlers.
+
+Supply a local UTF-8 CSV with `game,label` columns using the exact game keys from
+interactions. Allowed labels are `indie`, `AAA`, and `unknown`; trim surrounding
+whitespace. Blank labels and absent games are unknown. Invalid labels, blank game
+keys, and conflicting duplicate labels are rejected. Neither popularity, price,
+nor a missing indie tag establishes AAA status. Labels should come from reviewed
+metadata rather than recommendation outcomes.
+
+```powershell
+.\.venv\Scripts\python.exe -m indielens.cli --metadata data/game-labels.csv --indie-boost 0.1 --top-k 10
+```
+
+The boost is in the model's score units; `0.1` here is an example, not a tuned
+setting. Without `--metadata`, every game is unknown and even a positive boost
+has no effect. The CLI reports baseline and reranked validation Recall@K and the
+indie, AAA, and unknown shares of recommendation slots. All returned slots count
+in the denominator, including unknowns; short lists contribute their actual
+length. With no returned recommendations, exposure is undefined (`nan`). Known
+metadata coverage counts explicit indie or AAA labels in the training catalog.
+The seed-42 test reservation and seed-43 validation split are unchanged. No test
+contents are inspected, scored, or used to choose the boost.
+
+### Using a different interaction dataset
+
+`load_steam200k` and the CLI's current input format are specific to Steam 200K.
+The models themselves consume `user_id` and `game` columns, with one distinct
+user/game pair representing a positive interaction. ALS uses binary interactions;
+the Steam loader's playtime weights are not used by ALS. A newer Steam dataset
+with the same schema can use the existing loader. A different schema or source
+needs a loader that produces this shared table and defines what counts as an
+interaction. Game metadata alone cannot train these collaborative models.
+
+Currently titles serve as game IDs to preserve the existing experiment. For new
+sources, prefer stable string IDs (for example a namespaced source ID), keep
+display titles separately, and use the same IDs in interactions, history,
+candidates, and metadata. Combining sources requires an explicit identity mapping;
+matching titles alone is unreliable. No ID migration is performed here.
+Refit the model on new training interactions to learn new users and games; adding
+metadata alone does not make an unseen game recommendable by ALS. The current
+random holdout can be reused, but timestamped sources may warrant a separate,
+explicitly documented chronological evaluation.

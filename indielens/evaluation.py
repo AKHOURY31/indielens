@@ -1,6 +1,29 @@
 """User-based holdout and Recall@K for implicit-feedback evaluation."""
 import numpy as np
 import pandas as pd
+from collections import Counter
+from collections.abc import Mapping
+from .recommendation import GameLabel
+
+
+def label_exposure_at_k(
+    model, validation: pd.DataFrame, labels: Mapping[str, GameLabel], k: int = 10,
+) -> dict[str, float]:
+    """Measures how much space indie, AAA, and unknown games occupy in the recommendations.
+    It answers: “Among the recommended games shown to validation users, what proportion has each label?”
+    """
+    if k < 1:
+        raise ValueError("k must be positive")
+    counts = Counter()
+    for user_id in validation["user_id"].unique():
+        for game in model.recommend(user_id, k):
+            label = labels.get(game, "unknown")
+            counts[label if label in {"indie", "AAA"} else "unknown"] += 1
+    total = sum(counts.values())
+    return {
+        label: counts[label] / total if total else float("nan")
+        for label in ("indie", "AAA", "unknown")
+    }
 
 
 def split_leave_one_out(interactions: pd.DataFrame, seed: int = 42):
