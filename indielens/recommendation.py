@@ -53,8 +53,14 @@ def rerank_indie(
     candidates: Sequence[Candidate],
     labels: Mapping[str, GameLabel],
     indie_boost: float = 0.0,
+    *,
+    boosted_games: set[str] | None = None,
 ) -> list[Candidate]:
-    """Add a policy bonus for confirmed indie games, preserving model scores."""
+    """Boost reviewed indie labels, or an explicitly supplied promotion set.
+
+    The promotion set supports discovery proxies without assigning studio labels.
+    Model relevance scores are preserved in either pathway.
+    """
     validate_indie_boost(indie_boost)
     if indie_boost == 0:
         return list(candidates)
@@ -63,7 +69,10 @@ def rerank_indie(
         #The minus sign makes higher adjusted scores appear first
         key=lambda candidate: -(
             candidate.relevance_score
-            + (indie_boost if labels.get(candidate.game_id, "unknown") == "indie" else 0)
+            + (indie_boost if (
+                candidate.game_id in boosted_games if boosted_games is not None
+                else labels.get(candidate.game_id, "unknown") == "indie"
+            ) else 0)
         ),
     )
 
@@ -83,12 +92,15 @@ class RecommendationService:
         # It let's us create a service without metadata
         labels: Mapping[str, GameLabel] | None = None,
         indie_boost: float = 0.0,
+        *,
+        boosted_games: set[str] | None = None,
     ):
         validate_indie_boost(indie_boost)
         self.source = source
         self.seen = {str(user): set(games) for user, games in seen.items()}
         self.labels = dict(labels or {})
         self.indie_boost = indie_boost
+        self.boosted_games = set(boosted_games) if boosted_games is not None else None
 
     def recommend_candidates(self, user_id: str, k: int = 10) -> list[Candidate]:
         if k < 1:
@@ -101,7 +113,9 @@ class RecommendationService:
         ]
         # If the user has never played a game, fallback to popularity recommender
         boost = self.indie_boost if user_id in self.seen else 0.0
-        return rerank_indie(candidates, self.labels, boost)[:k]
+        return rerank_indie(
+            candidates, self.labels, boost, boosted_games=self.boosted_games,
+        )[:k]
 
     def recommend(self, user_id: str, k: int = 10) -> list[str]:
         """Keep the existing game-ID-list interface used by evaluation."""

@@ -160,3 +160,99 @@ Refit the model on new training interactions to learn new users and games; addin
 metadata alone does not make an unseen game recommendable by ALS. The current
 random holdout can be reused, but timestamped sources may warrant a separate,
 explicitly documented chronological evaluation.
+
+### Experiment 005, Step 1: offline catalog metadata matching
+
+Keep Steam 200K interactions in `data/raw/steam-200k.csv`. Separately place
+`steam.csv` from [Nik Davis's Steam Store Games dataset](https://www.kaggle.com/datasets/nikdavis/steam-store-games)
+in `data/raw/steam.csv`. Both inputs are local snapshots: the command needs no
+external API, does not train models, and does not create or inspect split partitions.
+Steam 200K remains the only interaction source. The store file is metadata only.
+
+```powershell
+.\.venv\Scripts\python.exe -m indielens.match_metadata --data data/raw/steam-200k.csv --metadata data/raw/steam.csv --output-dir data/processed/experiment-005-step1
+```
+
+The matcher verifies the presence of `appid`, `name`, `developer`, `publisher`,
+`genres`, and `steamspy_tags`. It uses NFC Unicode normalization, case folding,
+and whitespace trimming/collapsing. It preserves punctuation, accents, trademark
+symbols, and edition names. It accepts only exact normalized names with one
+original catalog key and one metadata row with a nonblank App ID. Duplicates on
+either side require review; unmatched names receive no fuzzy match. Original
+Steam 200K titles remain model identifiers.
+
+The output directory contains:
+
+- `catalog-matches.csv`: one row per original catalog title, status, match counts,
+  accepted evidence fields, and all candidate metadata in a JSON cell.
+- `matching-review.csv`: ambiguous and unmatched titles with review reasons.
+- `metadata-duplicate-names.csv`: all duplicate normalized names in the store
+  metadata, including names not present in Steam 200K. (metadata-duplicate-names.csv contains all rows from steam.csv whose normalized name appears more than once.)
+- `matching-summary.json`: input SHA-256 fingerprints, inspected columns, counts,
+  coverage, methodology, and deterministic examples.
+
+Outputs are deterministic for the same inputs and code. Existing output directories
+are refused to protect review work; use a new `--output-dir` for each rerun.
+Raw datasets and `data/processed/` outputs are excluded from Git. This project
+does not redistribute the downloaded metadata or full matching evidence.
+
+**Matching is not classification.** An exact title match or Indie tag does not
+verify independence or AAA status. This step exports no labels and overwrites no
+reviewed labels. Classification, label overrides, and boost comparisons belong to
+the following steps. Measured matching results and limitations are recorded in
+[experiment-005.md](reports/experiment-005.md).
+
+### Experiment 005, Step 2: Steam Indie-tag discovery proxy
+
+Step 2 uses a transparent Steam genre/tag proxy rather than verified independent
+studio labels. It reads the **existing** Step 1 `catalog-matches.csv`; matching is
+not rerun and `steam.csv` is not read again. Run:
+
+```powershell
+.\.venv\Scripts\python.exe -u -m indielens.evaluate_indie_proxy --matches data/processed/experiment-005-step1/catalog-matches.csv --output-dir data/processed/experiment-005-step2
+```
+
+Only `match_status=matched` rows can supply evidence. Split `genres` and
+`steamspy_tags` on semicolons, trim each token, and compare case-insensitively to
+the entire token `Indie`. `NotIndie`, `Indie-like`, and `Indie Games` do not match.
+The compact `steam-indie-proxy.csv` keeps original game IDs and three states:
+
+- `indie_tagged`: either field contains the Indie token; `indie_tagged=true`.
+- `not_indie_tagged`: matched metadata has tag/genre evidence but no Indie token;
+  `indie_tagged=false`. This does not assert anything about studio ownership.
+- `unknown_metadata`: unmatched, ambiguous, or both evidence fields empty.
+  The boolean cell is blank, rather than false. Missing artifact entries also
+  count as unknown when measuring exposure.
+
+`RecommendationService(..., boosted_games=tagged_game_ids)` boosts only the explicit
+promotion set. Its existing `labels` argument and reviewed-label loader remain
+available for a future verified-label v2. No proxy state is translated into an
+indie or AAA studio label, and no reviewed files are overwritten. Without an
+explicit promotion set, reviewed-label ranking works as before. Unknown users
+retain the existing unboosted fallback behavior.
+
+The command fits the original 64-factor, alpha-10 ALS baseline once on Steam
+200K training interactions. Regularization 0.1, 20 iterations, random state 42,
+and split seeds 42/43 are unchanged. It reuses that model and each user's candidate
+scores for the fixed boosts `0, 0.025, 0.05, 0.1, 0.2`; no new recommender or
+hyperparameter tuning is added. The reserved test partition is discarded after
+reservation and never inspected or evaluated. Popularity and item similarity are
+not retrained by this command.
+
+`validation-results.csv` and `validation-summary.json` record Recall@10, proxy
+state exposure@10, separate title-matching coverage, state counts, configuration,
+and input fingerprints. Exposure counts all returned slots, including unknowns,
+without discounting rank. Zero boost is checked against baseline candidate order
+for every validation user. Existing output directories are refused; use a fresh
+directory for a rerun. Generated files stay in the ignored `data/processed/` tree.
+
+These are validation results for a Steam-tag discovery policy, not evidence of
+independent-studio discovery or final test performance. See the Experiment 005
+report for measured recall/exposure tradeoffs and metadata-coverage limitations.
+
+Measured on 5,217 validation users: boost 0 reproduces Recall@10 **0.405022**
+and tagged exposure **15.55%**. Boost 0.025 yields recall **0.404447** and tagged
+exposure **22.59%**; larger tested boosts increase exposure with further recall
+loss. No default boost is changed. The proxy artifact contains 1,459 tagged,
+778 matched untagged, and 2,916 unknown-metadata catalog titles. These counts
+describe tag availability, not verified independent studios or AAA classifications.
