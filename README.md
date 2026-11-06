@@ -12,11 +12,11 @@ The baseline counts **unique users per game** and recommends popular games not a
 cd path\to\indielens_starter
 py -m venv .venv
 .\.venv\Scripts\Activate.ps1
-python -m pip install -e ".[dev]"
+python -m pip install -e ".[dev,api]"
 python -m pytest -q
 ```
 
-If PowerShell execution policy blocks activation, you can use ` .\.venv\Scripts\python.exe -m pip install -e ".[dev]" ` and ` .\.venv\Scripts\python.exe -m pytest -q ` without activating.
+If PowerShell execution policy blocks activation, you can use ` .\.venv\Scripts\python.exe -m pip install -e ".[dev,api]" ` and ` .\.venv\Scripts\python.exe -m pytest -q ` without activating.
 
 ### Get the data
 
@@ -256,3 +256,92 @@ exposure **22.59%**; larger tested boosts increase exposure with further recall
 loss. No default boost is changed. The proxy artifact contains 1,459 tagged,
 778 matched untagged, and 2,916 unknown-metadata catalog titles. These counts
 describe tag availability, not verified independent studios or AAA classifications.
+
+### Experiment 006: local FastAPI inference backend
+
+Install the API and test dependencies into the existing virtual environment:
+
+```powershell
+.\.venv\Scripts\python.exe -m pip install -e ".[dev,api]"
+```
+
+Export a development inference bundle **offline**, using the existing Steam 200K
+input and the saved Experiment 005 tag proxy:
+
+```powershell
+.\.venv\Scripts\python.exe -m indielens.export_model --data data/raw/steam-200k.csv --proxy data/processed/experiment-005-step2/steam-indie-proxy.csv --output-dir data/processed/experiment-006
+```
+
+This command fits ALS once on the original **training partition only**, keeping
+factors 64, alpha 10, regularization 0.1, iterations 20, random state 42, and split
+seeds 42/43. It discards the reserved test partition without inspecting or scoring
+it. The store metadata is never a source of training interactions. Existing output
+directories are refused: choose another `--output-dir` for a new export.
+
+The bundle has three files:
+
+- `factors.npz`: numeric user/item factor arrays, loaded with `allow_pickle=False`.
+- `catalog.json`: ordered user/game IDs (positions map to factor rows), seen-game
+  indices, ordered training popularity counts, and Steam Indie-tag proxy states.
+- `manifest.json`: format version, model settings, split seeds, source SHA-256
+  fingerprints, dimensions, library versions, and bundle file checksums.
+
+Use bundles created by this exporter in a trusted local directory. Pickle is not
+used. Checksums detect corrupt or accidentally mixed files; they do not prove
+who created a bundle. Artifacts contain user histories and stay in the ignored
+`data/processed/` directory, along with the source datasets.
+
+Start the API from the repository root:
+
+```powershell
+.\.venv\Scripts\python.exe -m uvicorn indielens.api:app --host 127.0.0.1 --port 8000
+```
+
+For a different export directory, set this before starting the process:
+
+```powershell
+$env:INDIELENS_ARTIFACT_DIR = "data/processed/my-inference-bundle"
+```
+
+Artifacts load once during FastAPI startup, once per worker process. No model is
+trained at startup or inside request handlers, and requests do not read raw CSVs.
+Restart the process to load a new bundle. The recommendation service applies a
+per-call boost without changing shared defaults or another request's settings.
+The local API uses one BLAS thread for the existing small vector calculations.
+
+Example PowerShell requests (run in another terminal):
+
+```powershell
+Invoke-RestMethod "http://127.0.0.1:8000/health"
+Invoke-RestMethod "http://127.0.0.1:8000/recommendations/33755449?top_k=10&indie_boost=0.025" | ConvertTo-Json -Depth 6
+Invoke-RestMethod "http://127.0.0.1:8000/recommendations/33755449?top_k=10&indie_boost=0" | ConvertTo-Json -Depth 6
+Invoke-RestMethod "http://127.0.0.1:8000/recommendations/new-user?top_k=5" | ConvertTo-Json -Depth 6
+```
+
+Interactive API documentation is at `http://127.0.0.1:8000/docs`.
+
+- `GET /health` returns 200 when inference artifacts are loaded, or 503 otherwise.
+- `GET /recommendations/{user_id}` accepts `top_k` (integer 1–100, default 10) and
+  `indie_boost` (finite and nonnegative, default **0.025**, provisional). Zero
+  reproduces baseline ranking. Invalid parameters return 422. Missing or invalid
+  artifacts produce 503 and never trigger training; export and restart to recover.
+- Unknown users receive the existing **unboosted popularity fallback**, with
+  `fallback_used=true` and `applied_indie_boost=0`. Known users exclude their
+  exported training history. Lists can contain fewer than `top_k` games if the
+  eligible catalog is smaller, including an empty list when all games are seen.
+
+Each returned item includes `game_id`, one-based `rank`, original `relevance_score`,
+`proxy_state`, and `adjusted_ranking_score`. For known users, `score_type` is
+`als_dot_product`: these relevance scores can be negative and **are not
+probabilities**. Only `indie_tagged` games receive the requested additive bonus.
+For unknown users, `score_type=popularity_unique_user_count` identifies scores as
+training popularity counts rather than ALS predictions. The response also records
+the bundle's `model_id`, requested boost, effective boost, and fallback status.
+Steam tags remain a discovery proxy, without any claim about studio ownership.
+
+```powershell
+.\.venv\Scripts\python.exe -m pytest -q
+```
+
+See [experiment-006.md](reports/experiment-006.md) for architecture, artifact checks,
+and verification results. Docker and cloud deployment are not part of this step.

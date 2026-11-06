@@ -102,9 +102,13 @@ class RecommendationService:
         self.indie_boost = indie_boost
         self.boosted_games = set(boosted_games) if boosted_games is not None else None
 
-    def recommend_candidates(self, user_id: str, k: int = 10) -> list[Candidate]:
+    def recommend_candidates(
+        self, user_id: str, k: int = 10, *, indie_boost: float | None = None,
+    ) -> list[Candidate]:
         if k < 1:
             raise ValueError("k must be positive")
+        requested_boost = self.indie_boost if indie_boost is None else indie_boost
+        validate_indie_boost(requested_boost)
         user_id = str(user_id)
         seen = self.seen.get(user_id, set())
         candidates = [
@@ -112,7 +116,7 @@ class RecommendationService:
             if candidate.game_id not in seen and isfinite(candidate.relevance_score)
         ]
         # If the user has never played a game, fallback to popularity recommender
-        boost = self.indie_boost if user_id in self.seen else 0.0
+        boost = requested_boost if user_id in self.seen else 0.0
         return rerank_indie(
             candidates, self.labels, boost, boosted_games=self.boosted_games,
         )[:k]
