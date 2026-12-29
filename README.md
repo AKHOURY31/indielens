@@ -1,6 +1,6 @@
 # IndieLens 🎮
 
-**Goal:** A reproducible, indie-aware video game recommendation system that learns from a user's play history. Built as an ML-engineering portfolio project.
+**Goal:** A reproducible, indie-aware video game recommendation system that learns from a user's play history.
 
 ## Milestone 1 — reproducible popularity baseline
 
@@ -54,15 +54,23 @@ and validation hit or miss. The reserved test set is not evaluated.
 
 - [x] Clean Python packaging and tests
 - [x] Offline Steam 200K loader and popularity baseline
-- [ ] Validate real dataset counts and baseline metrics
-- [ ] Item-based similarity / matrix-factorization baseline
-- [ ] PyTorch two-tower candidate retriever
-- [ ] FAISS retrieval benchmark
-- [ ] Game metadata validation and indie-label policy (indie / AAA / unknown)
-- [ ] Ranking policy with configurable indie promotion; track relevance tradeoffs
-- [ ] Cold-start evaluation and sparse-indie coverage
-- [ ] FastAPI, Docker, CI, then optional Cloud Run deployment
-- [ ] Optional Steam import (never required for core training)
+- [x] Validate real dataset counts and baseline metrics
+- [x] Item-based collaborative filtering
+- [x] Implicit ALS matrix factorization and hyperparameter tuning
+- [x] Steam metadata matching and Indie-tag proxy
+- [x] Ranking policy with configurable indie promotion
+- [x] Evaluate relevance vs Indie-tagged exposure tradeoffs
+- [x] FastAPI inference backend
+- [x] Offline ALS model serialization and loading
+- [x] Docker containerization and local smoke tests
+- [ ] GitHub Actions CI
+- [ ] Final held-out test evaluation
+- [ ] Cold-start and sparse-indie evaluation
+- [ ] Google Cloud Run deployment (optional)
+- [ ] PyTorch two-tower recommender (optional)
+- [ ] FAISS retrieval benchmark (optional)
+- [ ] Verified indie/AAA studio classification (optional)
+- [ ] Steam import integration (optional)
 
 ### Project design decisions
 
