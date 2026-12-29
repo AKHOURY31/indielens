@@ -66,11 +66,11 @@ and validation hit or miss. The reserved test set is not evaluated.
 - [ ] GitHub Actions CI
 - [ ] Final held-out test evaluation
 - [ ] Cold-start and sparse-indie evaluation
-- [ ] Google Cloud Run deployment (optional)
-- [ ] PyTorch two-tower recommender (optional)
-- [ ] FAISS retrieval benchmark (optional)
-- [ ] Verified indie/AAA studio classification (optional)
-- [ ] Steam import integration (optional)
+- [ ] Google Cloud Run deployment
+- [ ] PyTorch two-tower recommender
+- [ ] FAISS retrieval benchmark
+- [ ] Verified indie/AAA studio classification
+- [ ] Steam import integration
 
 ### Project design decisions
 
